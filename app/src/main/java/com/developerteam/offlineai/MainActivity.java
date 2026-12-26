@@ -87,17 +87,21 @@ public class MainActivity extends Activity {
     }
     Button btn(String s) { Button b = new Button(this); b.setText(s); return b; }
 
-    void addMsg(String role, String text) {
+    TextView addMsg(String role, String text) {
         boolean me = role.equals("user");
         TextView t = tv((me ? "Aap: " : "AI: ") + text, 16, me ? "#BFD4FF" : "#FFFFFF", false);
         t.setGravity(me ? Gravity.END : Gravity.START);
         chatBox.addView(t);
-        if (!me) {
-            Button rep = btn("⚑ Report this response");
-            rep.setTextSize(11);
-            rep.setOnClickListener(v -> report(text));
-            chatBox.addView(rep);
-        }
+        if (!me) addReportButton(text);
+        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        return t;
+    }
+
+    void addReportButton(String aiText) {
+        Button rep = btn("⚑ Report this response");
+        rep.setTextSize(11);
+        rep.setOnClickListener(v -> report(aiText));
+        chatBox.addView(rep);
         scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
     }
 
@@ -195,13 +199,32 @@ public class MainActivity extends Activity {
     void loadModel() {
         status.setText("Model load ho raha hai…");
         new Thread(() -> {
-            boolean ok = sha256Matches(modelFile()) && bridge.nativeLoad(modelFile().getAbsolutePath());
+            boolean ok = sha256Matches(modelFile()) && bridge.nativeLoad(modelFile().getAbsolutePath(), bestThreads());
             modelLoaded = ok;
             runOnUiThread(() -> {
                 status.setText(ok ? "Model ready hai — ab offline chat karein ✓" : "Model load nahi hua");
                 if (ok) addMsg("ai", "Assalam o Alaikum! Main offline AI hoon. Sawal poochein.");
             });
         }).start();
+    }
+
+    // Count the phone's fast (big) cores; generation is memory-bound, so cap at 6.
+    int bestThreads() {
+        int cores = Runtime.getRuntime().availableProcessors();
+        try {
+            long maxFreq = 0; long[] freqs = new long[cores];
+            for (int i = 0; i < cores; i++) {
+                try (BufferedReader r = new BufferedReader(new FileReader(
+                        "/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq"))) {
+                    freqs[i] = Long.parseLong(r.readLine().trim());
+                    if (freqs[i] > maxFreq) maxFreq = freqs[i];
+                }
+            }
+            int big = 0;
+            for (long f : freqs) if (f >= maxFreq * 0.8) big++;
+            if (big >= 2) return Math.min(big, 6);
+        } catch (Exception ignored) {}
+        return Math.max(2, Math.min(cores, 4));
     }
 
     void send() {
@@ -211,19 +234,35 @@ public class MainActivity extends Activity {
         input.setText("");
         addMsg("user", q);
         history.add(new String[]{"user", q});
+        while (history.size() > 6) history.remove(0); // short memory = faster prompt, fits 1024 ctx
         sendBtn.setEnabled(false);
-        status.setText("AI soch raha hai…");
+        status.setText("AI likh raha hai…");
+        TextView aiView = tv("AI: ", 16, "#FFFFFF", false);
+        chatBox.addView(aiView);
+        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        StringBuilder streamed = new StringBuilder();
         new Thread(() -> {
             StringBuilder p = new StringBuilder();
-            p.append("<|im_start|>system\nYou are a helpful assistant. Reply in the same language as the user (English, Urdu or Roman Urdu).<|im_end|>\n");
+            p.append("<|im_start|>system\nYou are helpful. Reply in the user's language.<|im_end|>\n");
             for (String[] h : history)
                 p.append("<|im_start|>").append(h[0]).append("\n").append(h[1]).append("<|im_end|>\n");
             p.append("<|im_start|>assistant\n");
-            String ans = bridge.nativeGenerate(p.toString(), 256);
+            String ans = bridge.nativeGenerate(p.toString(), 256, piece -> {
+                synchronized (streamed) { streamed.append(piece); }
+                runOnUiThread(() -> {
+                    synchronized (streamed) { aiView.setText("AI: " + streamed); }
+                    scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                });
+            });
             if (ans == null || ans.trim().isEmpty()) ans = "(Jawab nahi ban saka, dobara try karein)";
             history.add(new String[]{"assistant", ans.trim()});
             String fin = ans.trim();
-            runOnUiThread(() -> { addMsg("ai", fin); sendBtn.setEnabled(true); status.setText("Model ready hai ✓"); });
+            runOnUiThread(() -> {
+                aiView.setText("AI: " + fin);
+                addReportButton(fin);
+                sendBtn.setEnabled(true);
+                status.setText("Model ready hai ✓");
+            });
         }).start();
     }
 }
