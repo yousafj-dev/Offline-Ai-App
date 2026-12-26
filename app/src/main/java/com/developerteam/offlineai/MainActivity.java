@@ -15,9 +15,12 @@ import java.util.List;
 
 public class MainActivity extends Activity {
     // Qwen2.5-0.5B-Instruct GGUF Q4_K_M, Apache 2.0, 491,400,032 bytes (verified 26 Dec 2026)
-    static final String MODEL_URL = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf";
+    static final String MODEL_URL = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf";
     static final String MODEL_NAME = "qwen2.5-0.5b-instruct-q4_k_m.gguf";
     static final long MODEL_SIZE = 491400032L;
+    // SHA-256 from Hugging Face LFS metadata, verified 26 Dec 2026. Model file is only
+    // loaded if its hash matches exactly — protects against a changed/corrupt download.
+    static final String MODEL_SHA256 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db";
 
     LlamaBridge bridge = new LlamaBridge();
     boolean modelLoaded = false;
@@ -166,19 +169,33 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> status.setText("Net ruka, dobara try " + a + "/20 — download wahi se aage barhega…"));
                 try { Thread.sleep(3000); } catch (InterruptedException ignored) {}
             }
-            if (part.length() == MODEL_SIZE && part.renameTo(modelFile())) {
+            if (part.length() == MODEL_SIZE && sha256Matches(part) && part.renameTo(modelFile())) {
                 runOnUiThread(this::loadModel);
             } else {
                 final String err = lastError;
-                runOnUiThread(() -> status.setText("Download adhoora hai (" + err + ") — Model Store se dobara try karein, wahi se aage barhega."));
+                if (part.length() == MODEL_SIZE) part.delete(); // hash mismatch: never keep/load it
+                runOnUiThread(() -> status.setText("Download check fail (" + err + ") — Model Store se dobara try karein."));
             }
         }).start();
+    }
+
+    boolean sha256Matches(File f) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            try (InputStream in = new FileInputStream(f)) {
+                byte[] buf = new byte[65536]; int n;
+                while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            }
+            StringBuilder hex = new StringBuilder();
+            for (byte b : md.digest()) hex.append(String.format("%02x", b));
+            return MODEL_SHA256.equals(hex.toString());
+        } catch (Exception e) { return false; }
     }
 
     void loadModel() {
         status.setText("Model load ho raha hai…");
         new Thread(() -> {
-            boolean ok = bridge.nativeLoad(modelFile().getAbsolutePath());
+            boolean ok = sha256Matches(modelFile()) && bridge.nativeLoad(modelFile().getAbsolutePath());
             modelLoaded = ok;
             runOnUiThread(() -> {
                 status.setText(ok ? "Model ready hai — ab offline chat karein ✓" : "Model load nahi hua");
