@@ -132,28 +132,45 @@ public class MainActivity extends Activity {
     void downloadModel() {
         status.setText("Model download ho raha hai…");
         new Thread(() -> {
-            try {
-                File part = new File(getFilesDir(), MODEL_NAME + ".part");
-                long done = part.exists() ? part.length() : 0;
-                HttpURLConnection c = (HttpURLConnection) new URL(MODEL_URL).openConnection();
-                if (done > 0) c.setRequestProperty("Range", "bytes=" + done + "-");
-                c.connect();
-                boolean resume = c.getResponseCode() == 206;
-                if (!resume) done = 0;
-                try (InputStream in = c.getInputStream();
-                     FileOutputStream out = new FileOutputStream(part, resume)) {
-                    byte[] buf = new byte[65536]; int n;
-                    while ((n = in.read(buf)) > 0) {
-                        out.write(buf, 0, n); done += n;
-                        long pct = done * 100 / MODEL_SIZE;
-                        runOnUiThread(() -> status.setText("Download: " + pct + "%"));
+            File part = new File(getFilesDir(), MODEL_NAME + ".part");
+            String lastError = "";
+            for (int attempt = 1; attempt <= 20; attempt++) {
+                try {
+                    long done = part.exists() ? part.length() : 0;
+                    if (done == MODEL_SIZE) break;
+                    HttpURLConnection c = (HttpURLConnection) new URL(MODEL_URL).openConnection();
+                    c.setConnectTimeout(30000);
+                    c.setReadTimeout(60000);
+                    c.setRequestProperty("User-Agent", "OfflineAI/1.0 Android");
+                    if (done > 0) c.setRequestProperty("Range", "bytes=" + done + "-");
+                    c.connect();
+                    int code = c.getResponseCode();
+                    boolean resume = code == 206;
+                    if (code != 200 && code != 206) throw new java.io.IOException("Server jawab: " + code);
+                    if (!resume) done = 0;
+                    try (InputStream in = c.getInputStream();
+                         FileOutputStream out = new FileOutputStream(part, resume)) {
+                        byte[] buf = new byte[65536]; int n;
+                        while ((n = in.read(buf)) > 0) {
+                            out.write(buf, 0, n); done += n;
+                            long pct = done * 100 / MODEL_SIZE;
+                            runOnUiThread(() -> status.setText("Download: " + pct + "%"));
+                        }
                     }
+                    if (part.length() == MODEL_SIZE) break;
+                    lastError = "connection ruk gaya";
+                } catch (Exception e) {
+                    lastError = String.valueOf(e.getMessage());
                 }
-                if (part.length() == MODEL_SIZE && part.renameTo(modelFile())) {
-                    runOnUiThread(this::loadModel);
-                } else runOnUiThread(() -> status.setText("Download adhoora hai — dobara try karein, wahi se aage barhega."));
-            } catch (Exception e) {
-                runOnUiThread(() -> status.setText("Download fail: " + e.getMessage()));
+                final int a = attempt;
+                runOnUiThread(() -> status.setText("Net ruka, dobara try " + a + "/20 — download wahi se aage barhega…"));
+                try { Thread.sleep(3000); } catch (InterruptedException ignored) {}
+            }
+            if (part.length() == MODEL_SIZE && part.renameTo(modelFile())) {
+                runOnUiThread(this::loadModel);
+            } else {
+                final String err = lastError;
+                runOnUiThread(() -> status.setText("Download adhoora hai (" + err + ") — Model Store se dobara try karein, wahi se aage barhega."));
             }
         }).start();
     }
