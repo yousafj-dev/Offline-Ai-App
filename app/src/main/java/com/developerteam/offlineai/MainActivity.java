@@ -1,0 +1,195 @@
+package com.developerteam.offlineai;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.*;
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+
+public class MainActivity extends Activity {
+    // Qwen2.5-0.5B-Instruct GGUF Q4_K_M, Apache 2.0, 491,400,032 bytes (verified 26 Dec 2026)
+    static final String MODEL_URL = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf";
+    static final String MODEL_NAME = "qwen2.5-0.5b-instruct-q4_k_m.gguf";
+    static final long MODEL_SIZE = 491400032L;
+
+    LlamaBridge bridge = new LlamaBridge();
+    boolean modelLoaded = false;
+    List<String[]> history = new ArrayList<>(); // [role, text]
+    LinearLayout chatBox;
+    ScrollView scroll;
+    EditText input;
+    TextView status;
+    Button sendBtn;
+
+    File modelFile() { return new File(getFilesDir(), MODEL_NAME); }
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor("#0B0F1A"));
+        root.setPadding(28, 36, 28, 28);
+
+        TextView title = tv("Offline AI", 26, "#FFFFFF", true);
+        root.addView(title);
+        status = tv("100% offline • No account • No ads", 13, "#8FE3C0", false);
+        root.addView(status);
+        root.addView(tv("AI jawab galat bhi ho sakta hai. Ahem maloomat khud check karein. "
+            + "Har jawab ke neeche Report ka option hai.", 12, "#9AA7C2", false));
+
+        LinearLayout btns = new LinearLayout(this);
+        Button modelBtn = btn("Model Store");
+        modelBtn.setOnClickListener(v -> showModelStore());
+        Button privacyBtn = btn("Privacy");
+        privacyBtn.setOnClickListener(v -> showPrivacy());
+        btns.addView(modelBtn); btns.addView(privacyBtn);
+        root.addView(btns);
+
+        scroll = new ScrollView(this);
+        chatBox = new LinearLayout(this);
+        chatBox.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(chatBox);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout row = new LinearLayout(this);
+        input = new EditText(this);
+        input.setHint("Sawal likhein…");
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(Color.GRAY);
+        row.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+        sendBtn = btn("Send");
+        sendBtn.setOnClickListener(v -> send());
+        row.addView(sendBtn);
+        root.addView(row);
+        setContentView(root);
+
+        if (modelFile().exists() && modelFile().length() == MODEL_SIZE) loadModel();
+        else addMsg("ai", "Pehle Model Store se Lite model download karein (491 MB, Wi-Fi behtar hai). "
+            + "Us ke baad chat baghair internet chalegi.");
+    }
+
+    TextView tv(String s, int sp, String color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextSize(sp); t.setTextColor(Color.parseColor(color));
+        if (bold) t.setTypeface(null, android.graphics.Typeface.BOLD);
+        t.setPadding(0, 6, 0, 6);
+        return t;
+    }
+    Button btn(String s) { Button b = new Button(this); b.setText(s); return b; }
+
+    void addMsg(String role, String text) {
+        boolean me = role.equals("user");
+        TextView t = tv((me ? "Aap: " : "AI: ") + text, 16, me ? "#BFD4FF" : "#FFFFFF", false);
+        t.setGravity(me ? Gravity.END : Gravity.START);
+        chatBox.addView(t);
+        if (!me) {
+            Button rep = btn("⚑ Report this response");
+            rep.setTextSize(11);
+            rep.setOnClickListener(v -> report(text));
+            chatBox.addView(rep);
+        }
+        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    void report(String aiText) {
+        String[] reasons = {"Offensive / harmful", "Wrong information", "Unsafe advice", "Other"};
+        new AlertDialog.Builder(this).setTitle("Report AI response")
+            .setItems(reasons, (d, w) -> {
+                try (FileWriter fw = new FileWriter(new File(getFilesDir(), "reports.txt"), true)) {
+                    fw.write(System.currentTimeMillis() + " | " + reasons[w] + " | " + aiText + "\n");
+                } catch (Exception ignored) {}
+                Toast.makeText(this, "Report save ho gayi. Shukriya.", Toast.LENGTH_LONG).show();
+            }).show();
+    }
+
+    void showPrivacy() {
+        new AlertDialog.Builder(this).setTitle("Privacy Policy")
+            .setMessage("Offline AI koi data collect nahi karti. Chat, reports aur model sirf aap ke phone par rehte hain. "
+                + "Internet sirf ek dafa model file download karne ke liye istemal hota hai (Hugging Face se). "
+                + "Koi account, ads, analytics ya tracking nahi hai. App delete karne se saara data delete ho jata hai.\n\n"
+                + "Developer: Developer Team (Shahzada Yousaf)")
+            .setPositiveButton("OK", null).show();
+    }
+
+    void showModelStore() {
+        boolean have = modelFile().exists() && modelFile().length() == MODEL_SIZE;
+        new AlertDialog.Builder(this).setTitle("Model Store")
+            .setMessage("Lite Model — Qwen2.5 0.5B (Q4)\nSize: 491 MB • RAM: 4 GB phone ke liye best fit\n"
+                + "License: Apache 2.0\n" + (have ? "Status: Download ho chuka hai ✓" : "Status: Download nahi hua"))
+            .setPositiveButton(have ? "Load model" : "Download (491 MB)", (d, w) -> {
+                if (have) loadModel(); else downloadModel();
+            })
+            .setNegativeButton("Band karein", null).show();
+    }
+
+    void downloadModel() {
+        status.setText("Model download ho raha hai…");
+        new Thread(() -> {
+            try {
+                File part = new File(getFilesDir(), MODEL_NAME + ".part");
+                long done = part.exists() ? part.length() : 0;
+                HttpURLConnection c = (HttpURLConnection) new URL(MODEL_URL).openConnection();
+                if (done > 0) c.setRequestProperty("Range", "bytes=" + done + "-");
+                c.connect();
+                boolean resume = c.getResponseCode() == 206;
+                if (!resume) done = 0;
+                try (InputStream in = c.getInputStream();
+                     FileOutputStream out = new FileOutputStream(part, resume)) {
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n); done += n;
+                        long pct = done * 100 / MODEL_SIZE;
+                        runOnUiThread(() -> status.setText("Download: " + pct + "%"));
+                    }
+                }
+                if (part.length() == MODEL_SIZE && part.renameTo(modelFile())) {
+                    runOnUiThread(this::loadModel);
+                } else runOnUiThread(() -> status.setText("Download adhoora hai — dobara try karein, wahi se aage barhega."));
+            } catch (Exception e) {
+                runOnUiThread(() -> status.setText("Download fail: " + e.getMessage()));
+            }
+        }).start();
+    }
+
+    void loadModel() {
+        status.setText("Model load ho raha hai…");
+        new Thread(() -> {
+            boolean ok = bridge.nativeLoad(modelFile().getAbsolutePath());
+            modelLoaded = ok;
+            runOnUiThread(() -> {
+                status.setText(ok ? "Model ready hai — ab offline chat karein ✓" : "Model load nahi hua");
+                if (ok) addMsg("ai", "Assalam o Alaikum! Main offline AI hoon. Sawal poochein.");
+            });
+        }).start();
+    }
+
+    void send() {
+        String q = input.getText().toString().trim();
+        if (q.isEmpty()) return;
+        if (!modelLoaded) { Toast.makeText(this, "Pehle model download/load karein", Toast.LENGTH_LONG).show(); return; }
+        input.setText("");
+        addMsg("user", q);
+        history.add(new String[]{"user", q});
+        sendBtn.setEnabled(false);
+        status.setText("AI soch raha hai…");
+        new Thread(() -> {
+            StringBuilder p = new StringBuilder();
+            p.append("<|im_start|>system\nYou are a helpful assistant. Reply in the same language as the user (English, Urdu or Roman Urdu).<|im_end|>\n");
+            for (String[] h : history)
+                p.append("<|im_start|>").append(h[0]).append("\n").append(h[1]).append("<|im_end|>\n");
+            p.append("<|im_start|>assistant\n");
+            String ans = bridge.nativeGenerate(p.toString(), 256);
+            if (ans == null || ans.trim().isEmpty()) ans = "(Jawab nahi ban saka, dobara try karein)";
+            history.add(new String[]{"assistant", ans.trim()});
+            String fin = ans.trim();
+            runOnUiThread(() -> { addMsg("ai", fin); sendBtn.setEnabled(true); status.setText("Model ready hai ✓"); });
+        }).start();
+    }
+}
